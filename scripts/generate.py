@@ -105,6 +105,7 @@ def collect():
         "stars": sum(r["stargazers_count"] for r in repositories),
         "languages": languages, "activity": activity,
         "avatar": f"data:{content_type};base64," + base64.b64encode(avatar).decode(),
+        "moon_counts": dict(collections.Counter(r["language"] for r in source_repos if r["language"])),
         "repos": {r["name"]: {"language": r["language"], "stars": r["stargazers_count"], "forks": r["forks_count"]}
                   for r in repositories},
         "pushes": [{"name": r["name"], "date": r["pushed_at"][:10]}
@@ -185,50 +186,150 @@ def percentage(value):
     return f"{value:.0f}%" if value >= 1 else f"{value:.1f}%"
 
 
+def orbit_languages(data):
+    """Keep the three major languages individually visible and group the tail."""
+    ranked = data["languages"]
+    counts = data["moon_counts"] if "moon_counts" in data else collections.Counter(
+        repo.get("language") for repo in data["repos"].values() if repo.get("language")
+    )
+    groups = [(name, amount, counts.get(name, 0)) for name, amount in ranked[:3]]
+    if len(ranked) > 3:
+        visible = {name for name, _, _ in groups}
+        count = sum(value for name, value in counts.items() if name not in visible)
+        groups.append(("Other languages", sum(amount for _, amount in ranked[3:]), count))
+    return groups
+
+
+def orbital_positions(cx, cy, rx, ry, phase):
+    """Sample a closed ellipse for a smooth, upright moving SVG group."""
+    return [
+        (
+            round(cx + rx * math.cos(math.radians(phase) - 2 * math.pi * step / 72), 2),
+            round(cy + ry * math.sin(math.radians(phase) - 2 * math.pi * step / 72), 2),
+        )
+        for step in range(73)
+    ]
+
+
+def planet_symbol(name, radius):
+    scale = radius / 24
+    if name == "Jupyter Notebook":
+        return (f'<g transform="scale({scale:.3f})" fill="none" stroke="#fff7e8" stroke-width="2.1" stroke-linecap="round">'
+                '<path d="M-12 -5 Q0 -16 12 -5 M-12 5 Q0 16 12 5"/>'
+                '<circle cx="10" cy="-12" r="2" fill="#fff7e8" stroke="none"/>'
+                '<circle cx="-11" cy="12" r="2.4" fill="#fff7e8" stroke="none"/></g>')
+    if name == "Python":
+        return (f'<g transform="scale({scale:.3f})" fill="#f5fbff">'
+                '<path d="M-4-12h8q6 0 6 6v4q0 5-5 5h-9q-4 0-4 4v2h-3q-5 0-5-5v-5q0-5 5-5h7z"/>'
+                '<path d="M-4-12h8q6 0 6 6v4q0 5-5 5h-9q-4 0-4 4v2h-3q-5 0-5-5v-5q0-5 5-5h7z" transform="rotate(180)" opacity=".88"/>'
+                '<circle cx="3" cy="-8" r="1.6" fill="#32617e"/>'
+                '<circle cx="-3" cy="8" r="1.6" fill="#32617e"/></g>')
+    glyphs = {"ASP.NET": ".NET", "C++": "C++", "C#": "C#", "JavaScript": "JS", "TypeScript": "TS",
+              "Other": "•••", "Other languages": "•••"}
+    return label(0, radius * .22, glyphs.get(name, name[:3].upper()), max(7, radius * .64), WHITE, 750, "middle", True)
+
+
+def moving_planet(index, name, amount, moons, positions, duration):
+    radius = min(29, 12 + 20 * math.sqrt(amount / 100))
+    color = color_for("Other" if name == "Other languages" else name)
+    gradient = f"planet-{index}-surface"
+    initial_x, initial_y = positions[0]
+    content = (f'<defs><radialGradient id="{gradient}" cx=".32" cy=".25" r=".9">'
+               '<stop stop-color="#ffffff" stop-opacity=".44"/>'
+               f'<stop offset=".35" stop-color="{color}"/>'
+               '<stop offset="1" stop-color="#080d1a"/></radialGradient></defs>'
+               f'<g transform="translate({initial_x} {initial_y})">'
+               f'<title>{escape(name)} · {amount:.1f}% · {moons} public source {"repository" if moons == 1 else "repositories"}</title>')
+    if moons:
+        distance = radius + 10
+        content += f'<circle r="{distance}" fill="none" stroke="{color}" stroke-opacity=".30" stroke-width=".9"/>'
+        moon_positions = []
+        for moon in range(moons):
+            angle = 2 * math.pi * moon / moons
+            x, y = distance * math.cos(angle), distance * math.sin(angle)
+            moon_positions.append(circle(round(x, 2), round(y, 2), 2.5, "#dbe8ff", .93))
+        # Rotate within the planet's moving coordinate system.
+        content += '<g>' + "".join(moon_positions)
+        content += (f'<animateTransform attributeName="transform" type="rotate" from="0" to="360" '
+                    f'dur="{9 + index * 3}s" repeatCount="indefinite"/></g>')
+    content += circle(0, 0, radius + 4, color, .11)
+    content += circle(0, 0, radius, f"url(#{gradient})")
+    content += f'<circle r="{radius}" fill="none" stroke="{color}" stroke-width="1" stroke-opacity=".85"/>'
+    if index == 1:
+        content += f'<ellipse rx="{radius * 1.48:.2f}" ry="{radius * .32:.2f}" transform="rotate(-19)" fill="none" stroke="#d4e7ff" stroke-opacity=".68" stroke-width="1.2"/>'
+    content += planet_symbol(name, radius)
+    translations = ";".join(f"{x} {y}" for x, y in positions)
+    content += (f'<animateTransform attributeName="transform" type="translate" values="{translations}" '
+                f'dur="{duration}s" calcMode="linear" repeatCount="indefinite"/></g>')
+    return content
+
+
+def moving_comet(push, index):
+    nicknames = {
+        "Advanced-ResNet-Image-Classification": "ResNet image classification",
+        "Llama-3.2-3B-SFT-Experiment": "Llama 3.2 fine-tuning",
+        "HackerRank-Orchestrate": "HackerRank Orchestrate",
+        "Formula-1-Podium-Prediction": "F1 podium prediction",
+    }
+    name = push["name"]
+    caption = nicknames.get(name, name.replace("_", " "))
+    if len(caption) > 30:
+        caption = caption[:29] + "…"
+    lane = (108, 466, 108)[index]
+    delay = (-6, -10, -19)[index]
+    # Leave the animation a sensible resting location for static SVG renderers.
+    x = (220, 610, 920)[index]
+    return (f'<g transform="translate({x} {lane})" opacity=".86">'
+            f'<title>{escape(name)} · pushed {escape(push["date"])}</title>'
+            '<path d="M-94 -15 L-2 0" stroke="url(#comet-tail)" stroke-width="2" stroke-linecap="round"/>'
+            '<circle r="9" fill="url(#comet-glow)"/>'
+            + circle(0, 0, 2.8, "#f3f8ff")
+            + label(11, -7, caption, 11, "#c1d1e9", 550, mono=True)
+            + f'<animateTransform attributeName="transform" type="translate" from="-275 {lane}" '
+              f'to="1130 {lane + 23}" dur="26s" begin="{delay}s" repeatCount="indefinite"/></g>')
+
+
 def render_solar(data):
-    contents = section(32, 37, "SOLAR SYSTEM  /  @" + USER.lower())
-    contents += label(32, 80, "My coding universe.", 34, WHITE, 750)
-    contents += label(32, 105, "Languages in orbit. Projects as moons.", 15, MUTED)
-    if data.get("reference"):
-        contents += label(868, 37, "REFERENCE SNAPSHOT", 10, MUTED, 500, "end", True)
-    cx, cy = 450, 264
-    positions = [(20, 112, 66), (204, 155, 88), (-34, 205, 112), (153, 255, 139), (39, 300, 155), (188, 345, 168)]
-    for _, rx, ry in positions[:len(data["languages"])]:
+    groups = orbit_languages(data)
+    cx, cy = 450, 304
+    # Wider and slower outer trajectories leave room for the moving planets.
+    tracks = [(126, 93, 30, 23), (216, 143, 207, 32),
+              (301, 182, 312, 43), (374, 209, 146, 57)]
+    contents = (
+        '<defs><radialGradient id="nebula" cx=".5" cy=".5" r=".5">'
+        '<stop stop-color="#23517c" stop-opacity=".20"/><stop offset="1" stop-color="#142740" stop-opacity="0"/>'
+        '</radialGradient><linearGradient id="comet-tail"><stop stop-color="#7aa6dc" stop-opacity="0"/>'
+        '<stop offset="1" stop-color="#c8e2ff" stop-opacity=".86"/></linearGradient>'
+        '<radialGradient id="comet-glow"><stop stop-color="#b9dcff" stop-opacity=".58"/>'
+        '<stop offset="1" stop-color="#a8caff" stop-opacity="0"/></radialGradient></defs>'
+        f'<ellipse cx="{cx}" cy="{cy}" rx="410" ry="232" fill="url(#nebula)"/>'
+    )
+    for rx, ry, _, _ in tracks[:len(groups)]:
         contents += (f'<ellipse cx="{cx}" cy="{cy}" rx="{rx}" ry="{ry}" fill="none" '
-                     'stroke="#6e8ab9" stroke-opacity=".28" stroke-dasharray="3 7"/>')
-    contents += avatar(cx, cy, 41, data["avatar"])
-    for index, ((name, amount), (angle, rx, ry)) in enumerate(zip(data["languages"], positions)):
-        radians = math.radians(angle)
-        x = round(cx + rx * math.cos(radians), 2)
-        y = round(cy + ry * math.sin(radians), 2)
-        radius = round(10 + 18 * math.sqrt(amount / 100), 1)
-        color = color_for(name)
-        contents += planet(x, y, radius, color, rings=index == 1)
-        moon_count = sum(1 for item in data["repos"].values() if item.get("language") == name)
-        moon_group = ""
-        for moon in range(min(4, moon_count)):
-            a = math.radians(-70 + moon * 82)
-            mx, my = x + (radius + 9) * math.cos(a), y + (radius + 9) * math.sin(a)
-            moon_group += circle(round(mx, 1), round(my, 1), 2.8, "#e3ecff", .85)
-        if moon_group:
-            contents += (f'<g>{moon_group}<animateTransform attributeName="transform" type="rotate" '
-                         f'from="0 {x} {y}" to="360 {x} {y}" dur="{32 + index * 9}s" '
-                         'repeatCount="indefinite"/></g>')
-        contents += label(x, y + radius + 20, name, 12, WHITE, 650, "middle")
-        contents += label(x, y + radius + 35, percentage(amount), 11, color, 600, "middle", True)
-    contents += label(cx, cy + 62, "DIVYANSH", 11, GOLD, 650, "middle", True, 1.7)
-    if data["pushes"]:
-        contents += '<defs><linearGradient id="tail"><stop stop-color="#a4c6ff" stop-opacity="0"/><stop offset="1" stop-color="#e4edff"/></linearGradient></defs>'
-        contents += '<g transform="rotate(-22 755 124)"><path d="M715 124H803" stroke="url(#tail)" stroke-width="2" stroke-linecap="round"/><circle cx="803" cy="124" r="3.4" fill="#f4f7ff"/></g>'
-        contents += section(32, 435, "RECENT COMET")
-        contents += label(32, 457, data["pushes"][0]["name"], 13, WHITE, 650)
-        contents += label(32, 475, data["pushes"][0]["date"] + " · latest repository push", 11, MUTED, mono=True)
-    else:
-        contents += label(32, 465, "Recent pushes appear after the first refresh.", 12, MUTED)
-    contents += label(868, 448, "PLANETS = LANGUAGES", 11, MUTED, 600, "end", True)
-    contents += label(868, 466, "MOONS = REPOSITORIES", 11, MUTED, 600, "end", True)
-    contents += label(868, 484, "COMETS = RECENT PUSHES", 11, MUTED, 600, "end", True)
-    svg("solar-system.svg", 900, 506, "Solar system of GitHub languages and projects", contents, 19)
+                     'stroke="#728fbd" stroke-opacity=".25" stroke-width=".9" stroke-dasharray="2 6"/>')
+    for index, push in enumerate(data["pushes"][:3]):
+        contents += moving_comet(push, index)
+    contents += '<g opacity=".45">'
+    contents += f'<circle cx="{cx}" cy="{cy}" r="58" stroke="{GOLD}" stroke-width=".7" fill="none"/>'
+    contents += '<animate attributeName="opacity" values=".25;.65;.25" dur="5s" repeatCount="indefinite"/></g>'
+    contents += avatar(cx, cy, 44, data["avatar"])
+    for index, ((name, amount, moons), (rx, ry, phase, duration)) in enumerate(zip(groups, tracks)):
+        positions = orbital_positions(cx, cy, rx, ry, phase)
+        contents += moving_planet(index, name, amount, moons, positions, duration)
+    contents += section(32, 35, "SOLAR SYSTEM  /  @" + USER.lower())
+    contents += label(32, 76, "My coding universe.", 34, WHITE, 750)
+    contents += label(868, 34, "PUBLIC GITHUB DATA", 11, MUTED, 600, "end", True, .8)
+    contents += label(868, 54, "Updated " + data["date"] + " UTC", 11, MUTED, 500, "end", True)
+    contents += f'<path d="M32 540H868" stroke="#334663" stroke-opacity=".65"/>'
+    for index, (name, amount, moons) in enumerate(groups):
+        left = 32 + index * 211
+        color = color_for("Other" if name == "Other languages" else name)
+        contents += circle(left + 8, 563, 6.5, color)
+        contents += label(left + 21, 567, name, 13, WHITE, 650)
+        contents += label(left + 21, 590, f"{amount:.1f}%", 19, color, 700, mono=True)
+        contents += label(left + 105, 588, f"{moons} {'repo' if moons == 1 else 'repos'}", 11, MUTED, 500, mono=True)
+    contents += label(32, 614, "PLANETS · language share    MOONS · public source repos    COMETS · latest repository pushes", 11, MUTED, 500, mono=True)
+    svg("solar-system.svg", 900, 632, "Animated solar system showing code languages, repositories and latest pushes", contents, 19)
 
 
 def render_profile(data):
