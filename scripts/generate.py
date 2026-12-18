@@ -308,7 +308,11 @@ def render_activity(data):
     content += label(32, 58, "GitHub contribution calendar", 13, MUTED)
     palette = ["#202b42", "#304b88", "#465fc1", "#8f9fff", GOLD]
     start = today - dt.timedelta(days=(today.weekday() + 1) % 7 + 25 * 7)
-    biggest = max((activity or {}).values(), default=1) or 1
+    visible_counts = [
+        count for date, count in (activity or {}).items()
+        if start.isoformat() <= date <= today.isoformat()
+    ]
+    biggest = max(visible_counts, default=1) or 1
     for week in range(26):
         for weekday in range(7):
             day = start + dt.timedelta(weeks=week, days=weekday)
